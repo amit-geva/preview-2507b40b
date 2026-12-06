@@ -1192,7 +1192,8 @@ footer a{text-decoration:none}footer a:hover{color:var(--fg)}
     const m = $('div', 'rv-modal rv-ui'); m.innerHTML = `<div class="card"><h3>סיום ושליחת ההערות</h3><p>${S.items.length ? `יש לך ${S.items.length} הערות. העתיקו את הטקסט או הורידו אותו כקובץ, ושלחו לעמית.` : 'עוד לא נוספו הערות.'}</p>
       <input placeholder="השם שלך" value="${esc(S.name)}"><textarea readonly></textarea>
       <div class="row"><button class="ok copy">העתקה</button><button class="dl">הורדה כקובץ</button><button class="close">חזרה לעמוד</button><button class="clear" style="margin-inline-start:auto;color:#c2412f;background:none">מחיקת כל ההערות</button><span class="done" hidden></span></div></div>`;
-    document.body.appendChild(m); const ta = m.querySelector('textarea'), nm = m.querySelector('input'), msg = m.querySelector('.done');
+    document.body.appendChild(m); if (window.top !== window) m.querySelector('.dl').remove(); // inside the artifact frame downloads are blocked; copying is the way out
+    const ta = m.querySelector('textarea'), nm = m.querySelector('input'), msg = m.querySelector('.done');
     const fill = () => { S.name = nm.value.trim(); save(); ta.value = exportText(); }; fill(); nm.addEventListener('input', fill);
     const flash = t => { msg.textContent = t; msg.hidden = false; setTimeout(() => { msg.hidden = true; }, 2500); };
     m.querySelector('.copy').onclick = async () => { fill(); try { await navigator.clipboard.writeText(ta.value); flash('הועתק'); } catch (_) { ta.select(); try { document.execCommand('copy'); flash('הועתק'); } catch (__) { flash('סמנו את הטקסט והעתיקו ידנית'); } } };
