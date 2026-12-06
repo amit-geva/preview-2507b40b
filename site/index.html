@@ -1017,13 +1017,13 @@ footer a{text-decoration:none}footer a:hover{color:var(--fg)}
 </script>
 <!-- review layer (?review) -->
 <script>
-/* Review mode (open the page with ?review): a Figma-like layer for leaving remarks on the page.
+/* Review mode (open the page with ?review, or #review in the artifact): a Figma-like layer for leaving remarks on the page.
    - הערה: click anywhere to drop a numbered pin and write a note.
    - עריכת טקסט: click any text and type the wording you want; the change is kept as "before / after".
    - selecting text in any mode offers a note on that exact wording.
    Everything is kept in this browser (it survives a reload) and leaves as one text the reviewer copies or downloads. */
 (function () {
-  if (!/[?&]review/.test(location.search)) return;
+  if (!/[?&]review/.test(location.search) && location.hash !== '#review') return; // ?review on the public site, #review inside the artifact
   const KEY = 'midgam-review-v1', $ = (t, c, h) => { const e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e; };
   let S = { name: '', items: [], seq: 0 };
   try { const v = JSON.parse(localStorage.getItem(KEY) || 'null'); if (v && v.items) S = v; } catch (_) {}
