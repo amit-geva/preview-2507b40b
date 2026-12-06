@@ -753,7 +753,7 @@ footer a{text-decoration:none}footer a:hover{color:var(--fg)}
   // 1. hold the pointer down: the dots swarm into an orb around it, and burst when you let go
   let hold = null, fx = -999, fy = -999, lastTouch = null, sendFx = null;
   addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse') { lastTouch = { x: e.clientX, y: e.clientY }; if (fx < -500) { fx = e.clientX; fy = e.clientY; } } }, { passive: true });
-  const interactive = el => el.closest && el.closest('a,button,input,select,textarea,label,form');
+  const interactive = el => !!window.__rvMode || (el.closest && el.closest('a,button,input,select,textarea,label,form,[contenteditable=true],.rv-ui')); // review mode: the page's own long-press and typing games stay quiet
   // mouse: hold anywhere. touch: hold still for a moment (a swipe stays a scroll); while held, text is not selected and the page does not scroll
   const TOUCH_HOLD = 340;
   addEventListener('pointerdown', e => { if (interactive(e.target) || reduce) return; const touch = e.pointerType !== 'mouse';
@@ -1013,6 +1013,217 @@ footer a{text-decoration:none}footer a:hover{color:var(--fg)}
     ids.forEach((id, m) => { F.on[id] = 1; F.gx[id] = (m % cols + .5) / cols; F.gy[id] = (Math.floor(m / cols) + .5) / rows; const p = P[id]; p.x = fr.left + F.gx[id] * fr.width; p.y = fr.top + F.gy[id] * fr.height; p.a = 0; p.r = 1.25; p.anch = true; });
     f.classList.add('gone'); f.inert = true; sent.hidden = true; sendFx = F;
   });
+})();
+</script>
+<!-- review layer (?review) -->
+<script>
+/* Review mode (open the page with ?review): a Figma-like layer for leaving remarks on the page.
+   - הערה: click anywhere to drop a numbered pin and write a note.
+   - עריכת טקסט: click any text and type the wording you want; the change is kept as "before / after".
+   - selecting text in any mode offers a note on that exact wording.
+   Everything is kept in this browser (it survives a reload) and leaves as one text the reviewer copies or downloads. */
+(function () {
+  if (!/[?&]review/.test(location.search)) return;
+  const KEY = 'midgam-review-v1', $ = (t, c, h) => { const e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e; };
+  let S = { name: '', items: [], seq: 0 };
+  try { const v = JSON.parse(localStorage.getItem(KEY) || 'null'); if (v && v.items) S = v; } catch (_) {}
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (_) {} };
+  const esc = t => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  /* ---------- styles ---------- */
+  const css = $('style'); css.textContent = `
+  .rv-ui{font-family:Assistant,Heebo,Arial,sans-serif;direction:rtl;color:#0f2740;-webkit-user-select:none;user-select:none}
+  .rv-ui textarea,.rv-ui input{-webkit-user-select:text;user-select:text;background:#f7fafc!important;color:#0f2740!important;box-shadow:none;-webkit-text-fill-color:#0f2740}
+  .rv-ui input[type=checkbox]{width:auto;margin:0;accent-color:#e0523f}
+  .rv-bar{position:fixed;left:50%;bottom:max(16px,env(safe-area-inset-bottom));transform:translateX(-50%);z-index:2147483000;display:flex;gap:4px;align-items:center;padding:6px;border-radius:16px;background:#fff;box-shadow:0 12px 40px -10px rgba(4,20,40,.55),0 0 0 1px rgba(15,39,64,.08)}
+  .rv-bar button{all:unset;cursor:pointer;display:flex;align-items:center;gap:7px;padding:10px 14px;border-radius:11px;font:600 15px/1 Assistant,Heebo,Arial,sans-serif;color:#0f2740;white-space:nowrap}
+  .rv-bar button:hover{background:#eef5fb}.rv-bar button.on{background:#1d5689;color:#fff}
+  .rv-bar button.go{background:#2098d0;color:#fff}.rv-bar button.go:hover{background:#1a86bb}
+  .rv-bar .lbl-short{display:none}
+  .rv-bar svg{width:18px;height:18px;flex:none}.rv-bar .sep{width:1px;height:24px;background:#dde6ee;margin:0 2px}
+  .rv-count{min-width:20px;height:20px;border-radius:10px;background:#2098d0;color:#fff;font:700 12px/20px Assistant,Arial;text-align:center;padding:0 5px}
+  .rv-hint{position:fixed;left:50%;bottom:calc(max(16px,env(safe-area-inset-bottom)) + 64px);transform:translateX(-50%);z-index:2147483000;padding:8px 14px;border-radius:10px;background:rgba(15,39,64,.92);color:#fff;font:500 14px/1.3 Assistant,Arial;pointer-events:none;opacity:0;transition:opacity .2s;max-width:90vw;text-align:center}
+  .rv-hint.on{opacity:1}
+  html.rv-pin, html.rv-pin *{cursor:crosshair!important}
+  html.rv-edit [data-rv-text]:hover{outline:2px dashed #2098d0;outline-offset:3px;cursor:text!important}
+  [contenteditable=true].rv-editing{outline:2px solid #2098d0!important;outline-offset:3px;background:rgba(255,255,255,.08)}
+  .rv-edited{text-decoration:underline wavy #f2c14e 2px;text-underline-offset:6px}
+  .rv-layer{position:absolute;left:0;top:0;width:0;height:0;z-index:2147482000}
+  .rv-pin-dot{position:absolute;width:34px;height:34px;margin:-34px 0 0 0;border-radius:17px 17px 17px 4px;background:#2098d0;color:#fff;font:700 15px/34px Assistant,Arial;text-align:center;box-shadow:0 6px 16px -4px rgba(0,0,0,.5),0 0 0 2px #fff;cursor:pointer;transition:transform .15s}
+  .rv-pin-dot:hover{transform:scale(1.08)}.rv-pin-dot.hi{background:#e0523f}.rv-pin-dot.edit{background:#f2c14e;color:#0f2740}
+  .rv-pop{position:fixed;z-index:2147483100;width:320px;max-width:calc(100vw - 24px);padding:14px;border-radius:14px;background:#fff;box-shadow:0 18px 50px -12px rgba(4,20,40,.6),0 0 0 1px rgba(15,39,64,.08)}
+  .rv-pop .q{margin:0 0 8px;padding:6px 10px;border-right:3px solid #2098d0;background:#f2f8fc;font-size:14px;color:#33536f;max-height:66px;overflow:auto}
+  .rv-pop textarea{width:100%;box-sizing:border-box;min-height:84px;padding:10px;border:1px solid #cfdbe6;border-radius:10px;font:500 15px/1.45 Assistant,Arial;color:#0f2740;resize:vertical;outline:none}
+  .rv-pop textarea:focus{border-color:#2098d0;box-shadow:0 0 0 3px rgba(32,152,208,.18)}
+  .rv-pop .row{display:flex;gap:8px;align-items:center;margin-top:10px}
+  .rv-pop button{all:unset;cursor:pointer;padding:9px 14px;border-radius:9px;font:600 14px/1 Assistant,Arial}
+  .rv-pop .ok{background:#1d5689;color:#fff}.rv-pop .del{color:#c2412f;margin-inline-start:auto}.rv-pop .cancel{color:#33536f}
+  .rv-pop label{display:flex;align-items:center;gap:6px;font-size:14px;color:#33536f;cursor:pointer}
+  .rv-sel{position:fixed;z-index:2147483100;padding:8px 12px;border-radius:10px;background:#0f2740;color:#fff;font:600 14px/1 Assistant,Arial;cursor:pointer;box-shadow:0 8px 20px -6px rgba(0,0,0,.5)}
+  .rv-panel{position:fixed;top:0;right:0;bottom:0;width:380px;max-width:100vw;z-index:2147483050;background:#fff;box-shadow:-20px 0 50px -20px rgba(4,20,40,.5);display:flex;flex-direction:column;transform:translateX(105%);transition:transform .3s cubic-bezier(.2,.8,.2,1)}
+  .rv-panel.on{transform:none}
+  .rv-panel header{display:flex;align-items:center;justify-content:space-between;padding:18px 18px 12px;border-bottom:1px solid #e6edf3}
+  .rv-panel h3{margin:0;font:700 20px/1.2 Assistant,Arial}.rv-panel header button{all:unset;cursor:pointer;font-size:26px;line-height:1;color:#557}
+  .rv-list{flex:1;overflow:auto;padding:10px 12px 100px}
+  .rv-item{padding:12px;border-radius:12px;border:1px solid #e6edf3;margin-bottom:8px;cursor:pointer}
+  .rv-item:hover{border-color:#2098d0}
+  .rv-item .top{display:flex;gap:8px;align-items:center;font:600 13px/1 Assistant,Arial;color:#5b7890;margin-bottom:6px}
+  .rv-item .num{width:22px;height:22px;border-radius:11px;background:#2098d0;color:#fff;text-align:center;line-height:22px}
+  .rv-item .num.hi{background:#e0523f}.rv-item .num.edit{background:#f2c14e;color:#0f2740}
+  .rv-item p{margin:4px 0 0;font:500 15px/1.4 Assistant,Arial;color:#0f2740;white-space:pre-wrap}
+  .rv-item .ba{font-size:14px;color:#33536f}.rv-item .ba s{color:#a05a4f}.rv-item .ba b{color:#1d6e3c;font-weight:600}
+  .rv-empty{padding:30px 14px;color:#5b7890;font-size:15px;line-height:1.5}
+  .rv-modal{position:fixed;inset:0;z-index:2147483200;background:rgba(6,20,36,.55);display:grid;place-items:center;padding:16px}
+  .rv-modal .card{width:560px;max-width:100%;max-height:90vh;overflow:auto;padding:22px;border-radius:18px;background:#fff}
+  .rv-modal h3{margin:0 0 6px;font:700 22px/1.2 Assistant,Arial}.rv-modal p{margin:0 0 12px;color:#33536f;font-size:15px;line-height:1.5}
+  .rv-modal input{width:100%;box-sizing:border-box;padding:10px;border:1px solid #cfdbe6;border-radius:10px;font:500 16px Assistant,Arial;margin-bottom:12px}
+  .rv-modal textarea{width:100%;box-sizing:border-box;height:200px;padding:10px;border:1px solid #cfdbe6;border-radius:10px;font:13px/1.45 ui-monospace,Menlo,monospace;direction:rtl}
+  .rv-modal .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+  .rv-modal button{all:unset;cursor:pointer;padding:11px 16px;border-radius:10px;font:600 15px/1 Assistant,Arial;background:#eef5fb;color:#0f2740}
+  .rv-modal button.ok{background:#1d5689;color:#fff}.rv-modal .done{color:#1d6e3c;font-weight:600;align-self:center}
+  @media (max-width:640px){.rv-bar{left:8px;right:8px;transform:none;justify-content:space-between;overflow-x:auto}.rv-bar button{padding:10px 8px;font-size:14px;gap:5px}.rv-bar .lbl-long{display:none}.rv-bar .lbl-short{display:inline}.rv-bar .sep{display:none}
+    .rv-pop{left:12px!important;right:12px;top:auto!important;bottom:calc(max(16px,env(safe-area-inset-bottom)) + 72px);width:auto}}
+  `; document.head.appendChild(css);
+
+  /* ---------- where things are ---------- */
+  const isUI = el => el && el.closest && el.closest('.rv-ui');
+  const sectionOf = el => el.closest && el.closest('section, header, footer, nav');
+  const sectionName = el => { const s = sectionOf(el); if (!s) return 'כללי'; if (s.matches('nav, header.nav')) return 'תפריט עליון'; if (s.matches('footer')) return 'כותרת תחתונה'; const h = s.querySelector('h1, h2'); return (h ? h.textContent.trim().replace(/\s+/g, ' ') : (s.id || 'סקציה')).slice(0, 60); };
+  const pathOf = el => { const parts = []; let n = el; while (n && n.nodeType === 1 && n !== document.body) { if (n.id) { parts.unshift('#' + CSS.escape(n.id)); break; } let i = 1, k = n; while ((k = k.previousElementSibling)) if (k.tagName === n.tagName) i++; parts.unshift(n.tagName.toLowerCase() + ':nth-of-type(' + i + ')'); n = n.parentElement; } return parts.join(' > '); };
+  const find = p => { try { return document.querySelector(p); } catch (_) { return null; } };
+  const snippet = el => (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 90);
+  // the text elements a reviewer can edit: anything that holds its own words
+  const TEXT_SEL = 'h1,h2,h3,h4,p,li,dt,dd,small,label,.kicker,.role,.mark,.tag,.go,.btn,a,button,span,b,strong,em,figcaption,blockquote';
+  const textTarget = el => { let t = el.closest && el.closest(TEXT_SEL); while (t && t.parentElement && t.parentElement.closest(TEXT_SEL) && !(t.matches('h1,h2,h3,h4,p,li'))) t = t.parentElement.closest(TEXT_SEL); return t && !isUI(t) && (t.innerText || '').trim() ? t : null; };
+
+  /* ---------- the pins ---------- */
+  const layer = $('div', 'rv-layer rv-ui'); document.body.appendChild(layer);
+  const place = () => { layer.replaceChildren(); S.items.forEach(it => { if (it.type === 'general') return; const el = find(it.path); if (!el) return; const r = el.getBoundingClientRect(); if (!r.width && !r.height) return;
+      const d = $('div', 'rv-pin-dot' + (it.type === 'edit' ? ' edit' : it.hi ? ' hi' : ''), String(it.n)); d.title = it.text || it.after || '';
+      d.style.left = (r.left + scrollX + (it.fx ?? 0) * r.width) + 'px'; d.style.top = (r.top + scrollY + (it.fy ?? 0) * r.height) + 'px';
+      d.addEventListener('click', e => { e.stopPropagation(); open(it, d.getBoundingClientRect()); }); layer.appendChild(d); }); };
+  addEventListener('resize', () => requestAnimationFrame(place)); setInterval(place, 1500);
+
+  /* ---------- note popover ---------- */
+  let pop = null; const closePop = () => { if (pop) { pop.remove(); pop = null; } };
+  function open(it, near, isNew) {
+    closePop(); pop = $('div', 'rv-pop rv-ui');
+    const quote = it.quote ? `<div class="q">״${esc(it.quote)}״</div>` : it.type === 'edit' ? `<div class="q"><s>${esc(it.before)}</s><br><b>${esc(it.after)}</b></div>` : '';
+    pop.innerHTML = `${quote}<textarea placeholder="${it.type === 'edit' ? 'הסבר לשינוי (לא חובה)' : 'מה צריך לשנות כאן?'}">${esc(it.text || '')}</textarea>
+      <div class="row"><label><input type="checkbox" ${it.hi ? 'checked' : ''}> חשוב</label><button class="ok">שמירה</button><button class="cancel">ביטול</button><button class="del">מחיקה</button></div>`;
+    document.body.appendChild(pop);
+    const x = Math.min(innerWidth - 332, Math.max(12, near.left - 150)), y = near.bottom + 10 + 220 > innerHeight ? Math.max(12, near.top - 220) : near.bottom + 10;
+    pop.style.left = x + 'px'; pop.style.top = y + 'px';
+    const ta = pop.querySelector('textarea'); ta.focus();
+    pop.querySelector('.ok').onclick = () => { it.text = ta.value.trim(); it.hi = pop.querySelector('input').checked; if (isNew) S.items.push(it); if (!it.text && it.type !== 'edit') { remove(it); } save(); closePop(); place(); list(); };
+    pop.querySelector('.cancel').onclick = () => { closePop(); };
+    pop.querySelector('.del').onclick = () => { remove(it); closePop(); };
+    ta.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) pop.querySelector('.ok').click(); if (e.key === 'Escape') closePop(); });
+  }
+  function remove(it) { S.items = S.items.filter(x => x !== it); if (it.type === 'edit') { const el = find(it.path); if (el) { el.innerText = it.before; el.classList.remove('rv-edited'); } } save(); place(); list(); }
+  const newItem = o => Object.assign({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), n: ++S.seq, t: new Date().toISOString() }, o);
+
+  /* ---------- modes ---------- */
+  let mode = null, commitEdit = null; const hint = $('div', 'rv-hint rv-ui'); document.body.appendChild(hint);
+  const HINTS = { pin: 'לחצו בכל מקום בעמוד כדי להשאיר הערה · Esc ליציאה', edit: 'לחצו על כל טקסט וכתבו את הנוסח הרצוי · Esc ליציאה' };
+  function setMode(m) { if (commitEdit) commitEdit(); mode = mode === m ? null : m; window.__rvMode = mode; document.documentElement.classList.toggle('rv-pin', mode === 'pin'); document.documentElement.classList.toggle('rv-edit', mode === 'edit');
+    bar.querySelectorAll('[data-m]').forEach(b => b.classList.toggle('on', b.dataset.m === mode)); hint.textContent = HINTS[mode] || ''; hint.classList.toggle('on', !!mode); closePop();
+    if (mode === 'edit') document.querySelectorAll(TEXT_SEL).forEach(el => { if (!isUI(el)) el.setAttribute('data-rv-text', ''); }); else document.querySelectorAll('[data-rv-text]').forEach(el => el.removeAttribute('data-rv-text')); }
+  addEventListener('keydown', e => { if (e.key === 'Escape' && mode && !(e.target.isContentEditable)) setMode(mode); });
+
+  // in a mode, the page's own links and buttons do nothing; the click belongs to the reviewer
+  addEventListener('click', e => {
+    if (!mode || isUI(e.target)) return;
+    if (mode === 'pin') { e.preventDefault(); e.stopPropagation(); const el = e.target.nodeType === 1 ? e.target : e.target.parentElement, r = el.getBoundingClientRect();
+      const it = newItem({ type: 'pin', path: pathOf(el), section: sectionName(el), near: snippet(el), fx: r.width ? (e.clientX - r.left) / r.width : 0, fy: r.height ? (e.clientY - r.top) / r.height : 0 });
+      open(it, { left: e.clientX, top: e.clientY, bottom: e.clientY }, true); return; }
+    if (mode === 'edit') { const t = textTarget(e.target); e.preventDefault(); e.stopPropagation(); if (!t || t.isContentEditable) return; startEdit(t); }
+  }, true);
+
+  function startEdit(el) {
+    const path = pathOf(el); let it = S.items.find(x => x.type === 'edit' && x.path === path);
+    const before = it ? it.before : el.innerText.trim();
+    el.contentEditable = 'true'; el.classList.add('rv-editing'); el.focus();
+    const sel = getSelection(), rg = document.createRange(); rg.selectNodeContents(el); sel.removeAllRanges(); sel.addRange(rg);
+    const done = () => { if (commitEdit !== done) return; commitEdit = null; el.removeEventListener('blur', done); el.removeEventListener('keydown', key); el.contentEditable = 'false'; el.classList.remove('rv-editing'); el.removeAttribute('contenteditable');
+      const after = el.innerText.trim();
+      if (after === before) { if (it) { S.items = S.items.filter(x => x !== it); el.classList.remove('rv-edited'); } }
+      else { if (!it) { it = newItem({ type: 'edit', path, section: sectionName(el), before, fx: 0, fy: 0 }); S.items.push(it); } it.after = after; el.classList.add('rv-edited'); }
+      save(); place(); list(); };
+    const key = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); el.blur(); } if (e.key === 'Escape') { el.innerText = it ? it.after : before; el.blur(); } };
+    if (commitEdit) commitEdit(); commitEdit = done; el.addEventListener('blur', done); el.addEventListener('keydown', key);
+  }
+
+  // selecting words (outside edit mode) offers a note on exactly that wording
+  const selBtn = $('div', 'rv-sel rv-ui', 'הערה על הטקסט המסומן'); selBtn.hidden = true; document.body.appendChild(selBtn);
+  const checkSel = () => { if (mode === 'edit') return; const sel = getSelection(), q = sel && sel.toString().trim(); if (!q || q.length < 2 || isUI(sel.anchorNode && sel.anchorNode.parentElement)) { selBtn.hidden = true; return; }
+    const r = sel.getRangeAt(0).getBoundingClientRect(); selBtn.hidden = false; selBtn.style.left = Math.max(8, Math.min(innerWidth - 200, r.left + r.width / 2 - 90)) + 'px'; selBtn.style.top = Math.max(8, r.top - 46) + 'px';
+    selBtn.onclick = () => { const anc = sel.getRangeAt(0).commonAncestorContainer, el = anc.nodeType === 1 ? anc : anc.parentElement, er = el.getBoundingClientRect();
+      const it = newItem({ type: 'mark', path: pathOf(el), section: sectionName(el), quote: q, fx: er.width ? (r.left - er.left) / er.width : 0, fy: er.height ? (r.top - er.top) / er.height : 0 });
+      selBtn.hidden = true; open(it, r, true); sel.removeAllRanges(); }; };
+  document.addEventListener('mouseup', () => setTimeout(checkSel, 10)); document.addEventListener('touchend', () => setTimeout(checkSel, 250)); document.addEventListener('selectionchange', () => { if (!getSelection().toString().trim()) selBtn.hidden = true; });
+
+  /* ---------- list panel ---------- */
+  const panel = $('aside', 'rv-panel rv-ui'); panel.innerHTML = '<header><h3>ההערות שלך</h3><button aria-label="סגירה">×</button></header><div class="rv-list"></div>'; document.body.appendChild(panel);
+  panel.querySelector('header button').onclick = () => panel.classList.remove('on');
+  const TYPE = { pin: 'הערה', mark: 'הערה על טקסט', edit: 'שינוי נוסח', general: 'הערה כללית' };
+  function list() {
+    const box = panel.querySelector('.rv-list'); box.replaceChildren(); count.textContent = S.items.length; count.hidden = !S.items.length;
+    if (!S.items.length) { box.innerHTML = '<div class="rv-empty">עוד אין הערות. בחרו ״הערה״ ולחצו על מקום בעמוד, בחרו ״עריכת טקסט״ ולחצו על טקסט כדי לשנות אותו, או סמנו מילים בעמוד.</div>'; return; }
+    S.items.slice().sort((a, b) => a.n - b.n).forEach(it => { const d = $('div', 'rv-item');
+      d.innerHTML = `<div class="top"><span class="num ${it.type === 'edit' ? 'edit' : it.hi ? 'hi' : ''}">${it.n}</span>${TYPE[it.type]}${it.hi ? ' · חשוב' : ''} · ${esc(it.section || '')}</div>
+        ${it.type === 'edit' ? `<p class="ba"><s>${esc(it.before)}</s><br><b>${esc(it.after)}</b></p>` : ''}${it.quote ? `<p class="ba">״${esc(it.quote)}״</p>` : ''}${it.text ? `<p>${esc(it.text)}</p>` : ''}`;
+      d.onclick = () => { if (it.type === 'general') { open(it, { left: innerWidth / 2, top: 120, bottom: 120 }); return; } const el = find(it.path); if (!el) return; el.scrollIntoView({ behavior: 'smooth', block: 'center' }); setTimeout(() => { const r = el.getBoundingClientRect(); open(it, { left: r.left + (it.fx || 0) * r.width, top: r.top, bottom: r.bottom }); }, 450); };
+      box.appendChild(d); });
+  }
+
+  /* ---------- export ---------- */
+  function exportText() {
+    const L = [`# הערות על דף הבית של מדגם`, `מאת: ${S.name || 'לא צוין'} · ${new Date().toLocaleString('he-IL')}`, `סה״כ ${S.items.length} הערות`, ''];
+    S.items.slice().sort((a, b) => a.n - b.n).forEach(it => { L.push(`## ${it.n}. ${TYPE[it.type]}${it.hi ? ' (חשוב)' : ''} · ${it.section || ''}`);
+      if (it.type === 'edit') { L.push(`לפני: ${it.before}`, `אחרי: ${it.after}`); }
+      if (it.quote) L.push(`הטקסט המסומן: ״${it.quote}״`);
+      if (it.type === 'pin' && it.near) L.push(`ליד: ״${it.near}״`);
+      if (it.text) L.push(`הערה: ${it.text}`); L.push(''); });
+    L.push('---', 'נתונים טכניים (לשימוש Claude):', '```json', JSON.stringify(S.items.map(({ n, type, section, path, before, after, quote, near, text, hi }) => ({ n, type, section, path, before, after, quote, near, text, hi })), null, 1), '```');
+    return L.join('\n');
+  }
+  function finish() {
+    const m = $('div', 'rv-modal rv-ui'); m.innerHTML = `<div class="card"><h3>סיום ושליחת ההערות</h3><p>${S.items.length ? `יש לך ${S.items.length} הערות. העתיקו את הטקסט או הורידו אותו כקובץ, ושלחו לעמית.` : 'עוד לא נוספו הערות.'}</p>
+      <input placeholder="השם שלך" value="${esc(S.name)}"><textarea readonly></textarea>
+      <div class="row"><button class="ok copy">העתקה</button><button class="dl">הורדה כקובץ</button><button class="close">חזרה לעמוד</button><button class="clear" style="margin-inline-start:auto;color:#c2412f;background:none">מחיקת כל ההערות</button><span class="done" hidden></span></div></div>`;
+    document.body.appendChild(m); const ta = m.querySelector('textarea'), nm = m.querySelector('input'), msg = m.querySelector('.done');
+    const fill = () => { S.name = nm.value.trim(); save(); ta.value = exportText(); }; fill(); nm.addEventListener('input', fill);
+    const flash = t => { msg.textContent = t; msg.hidden = false; setTimeout(() => { msg.hidden = true; }, 2500); };
+    m.querySelector('.copy').onclick = async () => { fill(); try { await navigator.clipboard.writeText(ta.value); flash('הועתק'); } catch (_) { ta.select(); try { document.execCommand('copy'); flash('הועתק'); } catch (__) { flash('סמנו את הטקסט והעתיקו ידנית'); } } };
+    m.querySelector('.dl').onclick = () => { fill(); try { const a = $('a'); a.href = URL.createObjectURL(new Blob([ta.value], { type: 'text/markdown;charset=utf-8' })); a.download = 'midgam-review.md'; document.body.appendChild(a); a.click(); a.remove(); flash('הקובץ ירד'); } catch (_) { flash('ההורדה לא זמינה כאן; השתמשו בהעתקה'); } };
+    m.querySelector('.close').onclick = () => m.remove();
+    m.querySelector('.clear').onclick = () => { if (!confirm('למחוק את כל ההערות? אי אפשר לשחזר.')) return; S.items.filter(i => i.type === 'edit').forEach(i => { const el = find(i.path); if (el) { el.innerText = i.before; el.classList.remove('rv-edited'); } }); S.items = []; S.seq = 0; save(); place(); list(); fill(); };
+    m.addEventListener('click', e => { if (e.target === m) m.remove(); });
+  }
+
+  /* ---------- toolbar ---------- */
+  const I = { pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.6 8.6 0 0 1-3.8-.9L3 21l1.9-5.2A8.4 8.4 0 1 1 21 11.5z"/></svg>',
+    edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg>',
+    gen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 6h14M5 12h14M5 18h9"/></svg>',
+    list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></svg>',
+    send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>' };
+  const bar = $('div', 'rv-bar rv-ui');
+  bar.innerHTML = `<button data-m="pin">${I.pin}<span>הערה</span></button><button data-m="edit">${I.edit}<span class="lbl-long">עריכת טקסט</span><span class="lbl-short">עריכה</span></button>
+    <button class="gen">${I.gen}<span class="lbl-long">הערה כללית</span></button><span class="sep"></span>
+    <button class="lst">${I.list}<span class="lbl-long">רשימה</span><span class="rv-count" hidden>0</span></button><button class="go">${I.send}<span>סיום</span></button>`;
+  document.body.appendChild(bar); const count = bar.querySelector('.rv-count');
+  bar.addEventListener('pointerdown', () => { if (commitEdit) commitEdit(); }, true);
+  bar.querySelectorAll('[data-m]').forEach(b => b.onclick = () => setMode(b.dataset.m));
+  bar.querySelector('.gen').onclick = () => { if (mode) setMode(mode); open(newItem({ type: 'general', section: 'כללי' }), { left: innerWidth / 2 - 10, top: innerHeight / 2 - 120, bottom: innerHeight / 2 - 120 }, true); };
+  bar.querySelector('.lst').onclick = () => { list(); panel.classList.toggle('on'); };
+  bar.querySelector('.go').onclick = () => { if (commitEdit) commitEdit(); if (mode) setMode(mode); finish(); };
+
+  // bring back text changes from an earlier session
+  S.items.filter(i => i.type === 'edit').forEach(i => { const el = find(i.path); if (el && el.innerText.trim() === i.before) { el.innerText = i.after; el.classList.add('rv-edited'); } });
+  place(); list();
+  // a short welcome the first time
+  if (!S.items.length) { hint.textContent = 'מצב הערות: ״הערה״ להצמדת הערה, ״עריכת טקסט״ לשינוי נוסח, או סמנו מילים בעמוד'; hint.classList.add('on'); setTimeout(() => { if (!mode) hint.classList.remove('on'); }, 6000); }
 })();
 </script>
 
